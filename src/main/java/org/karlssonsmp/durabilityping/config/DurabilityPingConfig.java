@@ -2,48 +2,54 @@ package org.karlssonsmp.durabilityping.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 import net.fabricmc.loader.api.FabricLoader;
-
-import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 public class DurabilityPingConfig {
+    private static final Logger LOGGER = LoggerFactory.getLogger("durability-ping");
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final File CONFIG_FILE = new File(FabricLoader.getInstance().getConfigDir().toFile(), "durability-ping.json");
+    private static final Path PATH = FabricLoader.getInstance().getConfigDir().resolve("durability-ping.json");
 
-    private static DurabilityPingConfig INSTANCE;
+    private static DurabilityPingConfig instance;
 
     public double threshold = 0.10; // 10% default
     public boolean enableSound = true;
 
     public static DurabilityPingConfig getInstance() {
-        if (INSTANCE == null) {
-            INSTANCE = load();
+        if (instance == null) {
+            instance = load();
         }
-        return INSTANCE;
+        return instance;
     }
 
-    public static DurabilityPingConfig load() {
-        if (!CONFIG_FILE.exists()) {
-            DurabilityPingConfig config = new DurabilityPingConfig();
-            config.save();
-            return config;
+    private static DurabilityPingConfig load() {
+        if (Files.exists(PATH)) {
+            try (Reader reader = Files.newBufferedReader(PATH)) {
+                DurabilityPingConfig config = GSON.fromJson(reader, DurabilityPingConfig.class);
+                if (config != null) return config;
+            } catch (IOException | JsonParseException e) {
+                LOGGER.warn("Could not read config, using defaults", e);
+                return new DurabilityPingConfig();
+            }
         }
 
-        try (FileReader reader = new FileReader(CONFIG_FILE)) {
-            return GSON.fromJson(reader, DurabilityPingConfig.class);
-        } catch (IOException e) {
-            return new DurabilityPingConfig();
-        }
+        DurabilityPingConfig config = new DurabilityPingConfig();
+        config.save();
+        return config;
     }
 
     public void save() {
-        try (FileWriter writer = new FileWriter(CONFIG_FILE)) {
+        try (Writer writer = Files.newBufferedWriter(PATH)) {
             GSON.toJson(this, writer);
         } catch (IOException e) {
-            System.err.println("Failed to save config: " + e.getMessage());
+            LOGGER.error("Failed to save config", e);
         }
     }
 }

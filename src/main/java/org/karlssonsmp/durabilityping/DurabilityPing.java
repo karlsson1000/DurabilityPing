@@ -4,114 +4,86 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
-import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import org.karlssonsmp.durabilityping.config.DurabilityPingConfig;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 public class DurabilityPing implements ClientModInitializer {
 
-	private final Set<String> warned = new HashSet<>();
-	private final int[] previousDamages = new int[6];
-	private Holder<Enchantment> unbreakingEntry = null;
+	private static final List<EquipmentSlot> SLOTS = List.of(
+			EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
+			EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET);
+
+	private static final double RESET_MARGIN = 0.05;
+
+	private record Warning(EquipmentSlot slot, Item item) {}
+
+	private final Set<Warning> warned = new HashSet<>();
 
 	@Override
 	public void onInitializeClient() {
-		ClientTickEvents.END_CLIENT_TICK.register(client -> {
-			if (client.player == null || client.level == null) return;
-
-			if (unbreakingEntry == null) {
-				unbreakingEntry = client.player.connection.registryAccess()
-						.lookupOrThrow(Registries.ENCHANTMENT)
-						.get(Enchantments.UNBREAKING)
-						.orElse(null);
-			}
-
-			checkDurability(client);
-		});
+		ClientTickEvents.END_CLIENT_TICK.register(this::tick);
 	}
 
-	private void checkDurability(Minecraft client) {
-		if (client.player == null) return;
+	private void tick(Minecraft client) {
+		LocalPlayer player = client.player;
+		if (player == null || client.level == null) {
+			warned.clear(); // warn again after rejoining
+			return;
+		}
 
-		ItemStack[] items = {
-				client.player.getItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND),
-				client.player.getItemInHand(net.minecraft.world.InteractionHand.OFF_HAND),
-				client.player.getItemBySlot(EquipmentSlot.HEAD),
-				client.player.getItemBySlot(EquipmentSlot.CHEST),
-				client.player.getItemBySlot(EquipmentSlot.LEGS),
-				client.player.getItemBySlot(EquipmentSlot.FEET)
+		for (EquipmentSlot slot : SLOTS) {
+			check(player, slot);
+		}
+	}
+
+	private void check(LocalPlayer player, EquipmentSlot slot) {
+		ItemStack stack = player.getItemBySlot(slot);
+		if (!stack.isDamageableItem()) return;
+
+		double remaining = (double) (stack.getMaxDamage() - stack.getDamageValue()) / stack.getMaxDamage();
+		double threshold = thresholdFor(stack);
+		Warning warning = new Warning(slot, stack.getItem());
+
+		if (remaining > threshold + RESET_MARGIN) {
+			warned.remove(warning);
+		} else if (remaining <= threshold && warned.add(warning)) {
+			warnPlayer(player, stack);
+		}
+	}
+
+	private static double thresholdFor(ItemStack stack) {
+		double multiplier = switch (unbreakingLevel(stack)) {
+			case 1 -> 1.2;
+			case 2 -> 1.5;
+			case 3 -> 2.0;
+			default -> 1.0;
 		};
-
-		String[] slots = {"mainhand", "offhand", "head", "chest", "legs", "feet"};
-
-		for (int i = 0; i < items.length; i++) {
-			ItemStack stack = items[i];
-			if (stack.isEmpty() || !stack.isDamageableItem()) {
-				previousDamages[i] = 0;
-				continue;
-			}
-
-			int currentDamage = stack.getDamageValue();
-
-			if (currentDamage != previousDamages[i]) {
-				previousDamages[i] = currentDamage;
-				checkItem(stack, slots[i]);
-			}
-		}
+		return Math.min(DurabilityPingConfig.getInstance().threshold * multiplier, 1.0);
 	}
 
-	private int getUnbreakingLevel(ItemStack stack) {
-		if (unbreakingEntry == null) return 0;
-		return stack.getEnchantments().getLevel(unbreakingEntry);
+	private static int unbreakingLevel(ItemStack stack) {
+		for (var entry : stack.getEnchantments().entrySet()) {
+			if (entry.getKey().is(Enchantments.UNBREAKING)) return entry.getIntValue();
+		}
+		return 0;
 	}
 
-	private double getThresholdForItem(ItemStack stack) {
-		DurabilityPingConfig config = DurabilityPingConfig.getInstance();
-		return switch (getUnbreakingLevel(stack)) {
-			case 1 -> Math.min(config.threshold * 1.2, 1.0);
-			case 2 -> Math.min(config.threshold * 1.5, 1.0);
-			case 3 -> Math.min(config.threshold * 2.0, 1.0);
-			default -> config.threshold;
-		};
-	}
-
-	private void checkItem(ItemStack stack, String slot) {
-		if (stack.isEmpty() || !stack.isDamageableItem()) return;
-
-		String key = slot + ":" + stack.getItem();
-		double durabilityPercent = (double) (stack.getMaxDamage() - stack.getDamageValue()) / stack.getMaxDamage();
-		double threshold = getThresholdForItem(stack);
-
-		if (durabilityPercent <= threshold && warned.add(key)) {
-			warnPlayer(stack);
+	private static void warnPlayer(LocalPlayer player, ItemStack stack) {
+		if (DurabilityPingConfig.getInstance().enableSound) {
+			player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1f);
 		}
 
-		if (durabilityPercent > threshold + 0.05) {
-			warned.remove(key);
-		}
-	}
-
-	private void warnPlayer(ItemStack stack) {
-		Minecraft client = Minecraft.getInstance();
-		if (client.player == null) return;
-
-		DurabilityPingConfig config = DurabilityPingConfig.getInstance();
-
-		if (config.enableSound) {
-			client.player.playSound(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.5f, 1f);
-		}
-
-		Component message = Component.literal("⚠ Your " + stack.getHoverName().getString() + " is almost broken!")
-				.withStyle(ChatFormatting.RED);
-		client.player.sendOverlayMessage(message);
+		player.sendOverlayMessage(Component.literal("⚠ Your " + stack.getHoverName().getString() + " is almost broken!")
+				.withStyle(ChatFormatting.RED));
 	}
 }
